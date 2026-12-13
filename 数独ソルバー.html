@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>数独ソルバー</title>
+<meta name="claude:search" content="9x9のマスに数字を入力すると、残りのマスが自動で埋まる数独ソルバー。入力のたびにリアルタイムで解を計算し、矛盾があれば赤く表示、解が複数ある場合はその旨を知らせる。sudoku solver、数独解答ツール、ナンプレとも呼ばれる。">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{
+  box-sizing:border-box;
+  padding-top:env(safe-area-inset-top,0px);
+  padding-bottom:env(safe-area-inset-bottom,0px);
+  --bg:#f6f5f1;--surface:#fff;--text:#1d1d1b;--muted:#6b6a64;--line:#c9c7bf;--line-strong:#2b2a27;
+  --given:#1d1d1b;--solved:#2563eb;--hl:#eef3ff;--bad:#dc2626;--bad-bg:#fee2e2;--btn:#1d1d1b;--btn-text:#fff;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#161614;--surface:#222220;--text:#efeee9;--muted:#9c9a92;--line:#4a4944;--line-strong:#d8d6cf;
+    --given:#f3f2ed;--solved:#7aa7ff;--hl:#2d3447;--bad:#ff6b6b;--bad-bg:#4a2323;--btn:#efeee9;--btn-text:#161614;
+    color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#161614;--surface:#222220;--text:#efeee9;--muted:#9c9a92;--line:#4a4944;--line-strong:#d8d6cf;
+  --given:#f3f2ed;--solved:#7aa7ff;--hl:#2d3447;--bad:#ff6b6b;--bad-bg:#4a2323;--btn:#efeee9;--btn-text:#161614;
+  color-scheme:dark;
+}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--text);font-family:"Hiragino Sans","Noto Sans JP",system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;padding:20px 12px 32px}
+h1{font-size:20px;margin:0 0 4px;letter-spacing:.04em}
+p.sub{margin:0 0 16px;color:var(--muted);font-size:13px;text-align:center}
+#board{display:grid;grid-template-columns:repeat(9,1fr);width:min(92vw,450px);aspect-ratio:1;background:var(--surface);border:2px solid var(--line-strong);border-radius:6px;overflow:hidden}
+#board input{all:unset;box-sizing:border-box;width:100%;height:100%;text-align:center;font-size:min(6.2vw,28px);font-variant-numeric:tabular-nums;border-right:1px solid var(--line);border-bottom:1px solid var(--line);caret-color:transparent;cursor:pointer;color:var(--solved);font-weight:400}
+#board input.given{color:var(--given);font-weight:700}
+#board input.c2{border-right:2px solid var(--line-strong)}
+#board input.r2{border-bottom:2px solid var(--line-strong)}
+#board input.c8{border-right:none}
+#board input.r8{border-bottom:none}
+#board input.peer{background:var(--hl)}
+#board input:focus{background:var(--hl);outline:2px solid var(--solved);outline-offset:-2px}
+#board input.bad{background:var(--bad-bg);color:var(--bad)}
+.cell{position:relative;min-width:0;min-height:0}
+.cand{position:absolute;inset:0;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);pointer-events:none;font-size:min(2.6vw,11px);color:var(--text);line-height:1;padding:2px;box-sizing:border-box}
+.cand i{font-style:normal;display:flex;align-items:center;justify-content:center}
+#status{margin:16px 0 12px;min-height:22px;font-size:14px;text-align:center}
+#status.err{color:var(--bad)}
+#status.ok{color:var(--solved)}
+.btns{display:flex;gap:10px}
+button{font:inherit;font-size:14px;padding:9px 18px;border-radius:8px;border:1px solid var(--line-strong);background:transparent;color:var(--text);cursor:pointer}
+button.primary{background:var(--btn);color:var(--btn-text)}
+.legend{margin-top:18px;font-size:12px;color:var(--muted)}
+.legend b{color:var(--given)}.legend span{color:var(--solved)}
+</style>
+</head>
+<body>
+<h1>数独ソルバー</h1>
+<p class="sub">マスをタップして数字を入力すると、残りが自動で埋まります</p>
+<div id="board" role="grid" aria-label="数独の盤面"></div>
+<div id="status"></div>
+<div class="btns">
+  <button id="sample">サンプル</button>
+  <button id="clear" class="primary">クリア</button>
+</div>
+<div class="legend"><b>太字</b> = 入力した数字 / <span>青</span> = 自動で埋まった数字 / 灰色の小さい数字 = 入りうる候補（濃いほど確率が高い） ／ 矢印キーで移動、Delete で消去</div>
+<script>
+(function(){
+  var board=document.getElementById('board'),status=document.getElementById('status');
+  var NODE_LIMIT=30000;
+  var cells=[],cands=[],given=new Array(81).fill(0);
+  for(var i=0;i<81;i++){
+    var el=document.createElement('input');
+    el.type='text';el.inputMode='numeric';el.autocomplete='off';el.setAttribute('aria-label',(Math.floor(i/9)+1)+'行'+(i%9+1)+'列');
+    var r=Math.floor(i/9),c=i%9;
+    if(c%3===2)el.classList.add('c2');if(r%3===2)el.classList.add('r2');
+    if(c===8)el.classList.add('c8');if(r===8)el.classList.add('r8');
+    el.dataset.i=i;var w=document.createElement('div');w.className='cell';var cd=document.createElement('div');cd.className='cand';w.appendChild(el);w.appendChild(cd);board.appendChild(w);cells.push(el);cands.push(cd);
+  }
+  function move(i,dr,dc){var r=Math.floor(i/9)+dr,c=i%9+dc;if(r<0||r>8||c<0||c>8)return;cells[r*9+c].focus();}
+  function setVal(i,v){given[i]=v;update();}
+  board.addEventListener('keydown',function(e){
+    var i=+e.target.dataset.i,k=e.key;
+    if(k>='1'&&k<='9'){e.preventDefault();setVal(i,+k);}
+    else if(k==='0'||k==='Backspace'||k==='Delete'||k===' '){e.preventDefault();setVal(i,0);if(k==='Backspace')move(i,0,-1);}
+    else if(k==='ArrowUp'){e.preventDefault();move(i,-1,0);}
+    else if(k==='ArrowDown'){e.preventDefault();move(i,1,0);}
+    else if(k==='ArrowLeft'){e.preventDefault();move(i,0,-1);}
+    else if(k==='ArrowRight'){e.preventDefault();move(i,0,1);}
+  });
+  board.addEventListener('input',function(e){
+    var i=+e.target.dataset.i,s=(e.data||e.target.value.slice(-1)||'');
+    var m=s.match(/[1-9]/);
+    if(m)setVal(i,+m[0]);else setVal(i,0);
+  });
+  board.addEventListener('focusin',function(e){highlight(+e.target.dataset.i);e.target.select&&e.target.select();});
+  function highlight(f){
+    var fr=Math.floor(f/9),fc=f%9;
+    cells.forEach(function(el,i){
+      var r=Math.floor(i/9),c=i%9;
+      var peer=(r===fr||c===fc||(Math.floor(r/3)===Math.floor(fr/3)&&Math.floor(c/3)===Math.floor(fc/3)))&&i!==f;
+      el.classList.toggle('peer',peer);
+    });
+  }
+  function conflicts(g){
+    var bad=new Set();
+    for(var a=0;a<81;a++){
+      if(!g[a])continue;
+      for(var b=a+1;b<81;b++){
+        if(g[a]!==g[b])continue;
+        var ra=Math.floor(a/9),ca=a%9,rb=Math.floor(b/9),cb=b%9;
+        if(ra===rb||ca===cb||(Math.floor(ra/3)===Math.floor(rb/3)&&Math.floor(ca/3)===Math.floor(cb/3))){bad.add(a);bad.add(b);}
+      }
+    }
+    return bad;
+  }
+  function solve(g,limit,rand){
+    limit=limit||2;
+    var rows=new Array(9).fill(0),cols=new Array(9).fill(0),boxes=new Array(9).fill(0);
+    var grid=g.slice();
+    for(var i=0;i<81;i++)if(grid[i]){var bit=1<<grid[i],r=Math.floor(i/9),c=i%9;rows[r]|=bit;cols[c]|=bit;boxes[Math.floor(r/3)*3+Math.floor(c/3)]|=bit;}
+    var count=0,first=null,nodes=0,aborted=false;
+    function rec(){
+      if(aborted)return;
+      if(++nodes>NODE_LIMIT){aborted=true;return;}
+      var best=-1,bestMask=0,bestN=10;
+      for(var i=0;i<81;i++){
+        if(grid[i])continue;
+        var r=Math.floor(i/9),c=i%9,b=Math.floor(r/3)*3+Math.floor(c/3);
+        var mask=~(rows[r]|cols[c]|boxes[b])&0x3FE,n=0,t=mask;
+        while(t){t&=t-1;n++;}
+        if(n<bestN){bestN=n;best=i;bestMask=mask;if(n===0)return;if(n===1)break;}
+      }
+      if(best<0){count++;if(!first)first=grid.slice();return;}
+      var r=Math.floor(best/9),c=best%9,b=Math.floor(r/3)*3+Math.floor(c/3);
+      var ord=[1,2,3,4,5,6,7,8,9];
+      if(rand)for(var k=8;k>0;k--){var q=Math.floor(Math.random()*(k+1)),tmp=ord[k];ord[k]=ord[q];ord[q]=tmp;}
+      for(var oi=0;oi<9&&count<limit;oi++){
+        var d=ord[oi];
+        var bit=1<<d;if(!(bestMask&bit))continue;
+        grid[best]=d;rows[r]|=bit;cols[c]|=bit;boxes[b]|=bit;
+        rec();
+        grid[best]=0;rows[r]&=~bit;cols[c]&=~bit;boxes[b]&=~bit;
+      }
+    }
+    rec();
+    return {count:count,grid:first,aborted:aborted};
+  }
+  function canPlace(g,i,d){
+    var r=Math.floor(i/9),c=i%9;
+    for(var j=0;j<81;j++){
+      if(g[j]!==d)continue;
+      var rj=Math.floor(j/9),cj=j%9;
+      if(rj===r||cj===c||(Math.floor(rj/3)===Math.floor(r/3)&&Math.floor(cj/3)===Math.floor(c/3)))return false;
+    }
+    return true;
+  }
+  function candidates(first,gv){
+    var known=[],out=[],i,d,j,tEnd=Date.now()+400,approx=false;
+    for(i=0;i<81;i++){known.push([]);known[i][first[i]]=true;}
+    for(i=0;i<81;i++){
+      if(gv[i]){out.push([gv[i]]);continue;}
+      for(d=1;d<=9;d++){
+        if(known[i][d]||!canPlace(gv,i,d))continue;
+        var g=gv.slice();g[i]=d;
+        if(Date.now()>tEnd){known[i][d]=true;approx=true;continue;}
+        var s=solve(g,1);
+        if(s.aborted&&!s.count){known[i][d]=true;approx=true;continue;}
+        if(s.count)for(j=0;j<81;j++)known[j][s.grid[j]]=true;
+      }
+      var l=[];for(d=1;d<=9;d++)if(known[i][d])l.push(d);
+      out.push(l);
+    }
+    out.approx=approx;return out;
+  }
+  function estimate(g){
+    var freq=[],i,d,ns=0,t1=Date.now();
+    for(i=0;i<81;i++)freq.push(new Array(10).fill(0));
+    while(ns<300&&Date.now()-t1<120){
+      var r=solve(g,1,true);
+      if(!r.count)break;
+      for(i=0;i<81;i++)freq[i][r.grid[i]]++;
+      ns++;
+    }
+    if(ns)for(i=0;i<81;i++)for(d=1;d<=9;d++)freq[i][d]/=ns;
+    return freq;
+  }
+  function showCands(i,list,pr){
+    var h='';
+    for(var d=1;d<=9;d++){
+      var on=list.indexOf(d)>=0;
+      h+='<i'+(on?' style="opacity:'+(0.12+0.88*Math.min(1,(pr?pr[d]:0)/0.5)).toFixed(2)+'"':'')+'>'+(on?d:'')+'</i>';
+    }
+    cands[i].innerHTML=h;
+  }
+  function update(){
+    cands.forEach(function(d){d.innerHTML='';});
+    var n=given.filter(Boolean).length;
+    cells.forEach(function(el){el.classList.remove('bad');});
+    status.className='';
+    var bad=conflicts(given);
+    if(bad.size){
+      cells.forEach(function(el,i){el.value=given[i]||'';el.classList.toggle('given',!!given[i]);if(bad.has(i))el.classList.add('bad');});
+      status.className='err';status.textContent='同じ数字が行・列・ブロックで重複しています';return;
+    }
+    if(n===0){cells.forEach(function(el){el.value='';el.classList.remove('given');});status.textContent='数字を入力してください';return;}
+    var res=solve(given);
+    if(res.aborted){
+      cells.forEach(function(el,i){el.value=given[i]||'';el.classList.toggle('given',!!given[i]);});
+      status.textContent='計算が重いため途中で打ち切りました。ヒントをもう1つ足すと判定できることがあります';
+      return;
+    }
+    if(!res.count){
+      cells.forEach(function(el,i){el.value=given[i]||'';el.classList.toggle('given',!!given[i]);});
+      status.className='err';status.textContent='この配置では解けません(矛盾があります)';return;
+    }
+    if(res.count>1){
+      var cd=candidates(res.grid,given);
+      var pr=estimate(given);
+      cells.forEach(function(el,i){
+        el.classList.toggle('given',!!given[i]);
+        if(given[i]){el.value=given[i];return;}
+        if(cd[i].length===1){el.value=cd[i][0];}
+        else{el.value='';showCands(i,cd[i],pr[i]);}
+      });
+      status.textContent='解はまだ確定していません。小さい数字は各マスに入りうる候補で、濃いほど入る確率が高い数字です'+(cd.approx?'（計算を打ち切ったため、実際には入らない候補が含まれる可能性があります）':'');
+      return;
+    }
+    cells.forEach(function(el,i){el.value=res.grid[i];el.classList.toggle('given',!!given[i]);});
+    if(res.count>1){status.textContent='解が複数あります。そのうち1つを表示中(数字を足すと絞れます)';}
+    else{status.className='ok';status.textContent=n===81?'完成!':'解けました(解は1通りです)';}
+  }
+  document.getElementById('clear').onclick=function(){given=new Array(81).fill(0);update();cells[0].blur();};
+  document.getElementById('sample').onclick=function(){
+    var s='530070000600195000098000060800060003400803001700020006060000280000419005000080079';
+    given=s.split('').map(Number);update();
+  };
+  update();
+})();
+</script>
+</body>
+</html>
